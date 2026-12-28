@@ -290,11 +290,23 @@ function normalizeConversation(raw) {
           model: String(p.model || ''),
           content: typeof p.content === 'string' ? p.content : '',
           reasoning: typeof p.reasoning === 'string' ? p.reasoning : '',
+          images: (Array.isArray(p.images) ? p.images : [])
+            .filter((img) => img && typeof img.dataUrl === 'string' && /^data:image\//i.test(img.dataUrl))
+            .map((img) => ({
+              dataUrl: img.dataUrl,
+              width: Number.isFinite(img.width) ? img.width : 0,
+              height: Number.isFinite(img.height) ? img.height : 0,
+              model: typeof img.model === 'string' ? img.model : '',
+              label: typeof img.label === 'string' ? img.label : '',
+              seed: Number.isFinite(img.seed) ? img.seed : null,
+              edited: !!img.edited,
+              ms: Number.isFinite(img.ms) ? img.ms : 0,
+            })),
           error: typeof p.error === 'string' && p.error ? p.error : null,
           ms: Number.isFinite(p.ms) ? p.ms : 0,
           done: true,
           // A generation cut off by closing the page must not look like it is still streaming.
-          stopped: !!p.stopped || (!p.content && !p.error),
+          stopped: !!p.stopped || (!p.content && !p.error && !(Array.isArray(p.images) && p.images.length)),
         }));
       conv.messages.push({ role: 'assistant', parts });
     }
@@ -386,6 +398,16 @@ function snapshot() {
                 model: p.model,
                 content: p.content || '',
                 reasoning: p.reasoning || '',
+                images: (Array.isArray(p.images) ? p.images : []).map((img) => ({
+                  dataUrl: img.dataUrl,
+                  width: img.width || 0,
+                  height: img.height || 0,
+                  model: img.model || '',
+                  label: img.label || '',
+                  seed: Number.isFinite(img.seed) ? img.seed : null,
+                  edited: !!img.edited,
+                  ms: img.ms || 0,
+                })),
                 error: p.error || null,
                 ms: p.ms || 0,
                 done: true,
@@ -502,7 +524,14 @@ function allModels() {
     const base = p.local ? live : [...(p.models || []), ...live];
     const ids = new Set([...base, ...(state.extraModels[p.id] || [])].filter((id) => typeof id === 'string' && !looksLikeServerUrl(id)));
     for (const id of ids) {
-      out.push({ key: `${p.id}|${id}`, providerId: p.id, providerName: p.name, model: id, requiresKey: p.requiresKey });
+      out.push({
+        key: `${p.id}|${id}`,
+        providerId: p.id,
+        providerName: p.name,
+        model: id,
+        label: (p.labels && p.labels[id]) || '',
+        requiresKey: p.requiresKey,
+      });
     }
   }
   return out;
@@ -612,7 +641,7 @@ async function probeDirectProvider(providerId) {
     const ids = (Array.isArray(data?.data) ? data.data : [])
       .map((m) => m?.id)
       .filter((id) => typeof id === 'string')
-      .filter((id) => !/embed|whisper|tts|dall-?e|moderation|transcribe|audio|realtime|rerank|guard|similarity|ocr/i.test(id))
+      .filter((id) => !/embed|whisper|tts|dall-?e|moderation|transcribe|audio|realtime|rerank|guard|similarity|ocr|flux|z-image|sdxl|diffusion/i.test(id))
       .sort((a, b) => a.localeCompare(b));
     state.localStatus[providerId] = { reachable: true, direct: true, error: '' };
     state.liveModels[providerId] = [...new Set(ids)];
@@ -927,7 +956,11 @@ function conversationToMarkdown(conv) {
       for (const part of msg.parts || []) {
         lines.push(`## ${part.providerName || part.provider} · ${part.model}`, '');
         if (part.content) lines.push(part.content, '');
-        else if (part.error) lines.push(`> Error: ${part.error}`, '');
+        for (const img of part.images || []) {
+          const size = img.width && img.height ? ` · ${img.width}×${img.height}` : '';
+          lines.push(`_Generated picture${img.label ? ` · ${img.label}` : ''}${size}_`, '');
+        }
+        if (part.error) lines.push(`> Error: ${part.error}`, '');
       }
     }
   }
@@ -1383,6 +1416,74 @@ function providerHue(id) {
   return hash;
 }
 
+function fileSafeName(text) {
+  return String(text || 'image').replace(/[^a-z0-9._-]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'image';
+}
+
+// A picture made by the local image generator: shown in the chat with Save and
+// Edit (Edit puts it in the message box so the next prompt can change it, like
+// editing a photo in a chat).
+function buildGeneratedImage(part, image) {
+  const fig = h('figure', { class: 'gen-image' });
+  const img = h('img', {
+    src: image.dataUrl,
+    alt: `Picture generated with ${image.label || part.model}`,
+    title: 'Click to view larger',
+  });
+  img.addEventListener('click', () => openLightbox(image.dataUrl));
+  fig.append(img);
+
+  const metaBits = [image.label || part.model];
+  if (image.width && image.height) metaBits.push(`${image.width}×${image.height}`);
+  if (image.edited) metaBits.push('edited photo');
+  if (image.ms) metaBits.push(`${(image.ms / 1000).toFixed(0)}s`);
+  const bar = h('figcaption', { class: 'gen-image-bar' });
+  bar.append(h('span', { class: 'gen-image-meta', text: metaBits.filter(Boolean).join(' · ') }));
+
+  const fileName = `ai-hub-${fileSafeName(image.model || part.model)}-${image.seed ?? Date.now()}.png`;
+  const tools = h('span', { class: 'gen-image-tools' });
+  tools.append(
+    h('button', {
+      type: 'button',
+      text: 'Save',
+      title: 'Save this picture to your Mac',
+      onclick: () => {
+        const a = document.createElement('a');
+        a.href = image.dataUrl;
+        a.download = fileName;
+        document.body.append(a);
+        a.click();
+        a.remove();
+      },
+    }),
+    h('button', {
+      type: 'button',
+      text: 'Edit',
+      title: 'Attach this picture to your next message and describe the change',
+      onclick: () => {
+        if (pendingAttachments.length >= MAX_ATTACHMENTS) {
+          toast(`Up to ${MAX_ATTACHMENTS} attachments per message`);
+          return;
+        }
+        pendingAttachments.push({
+          id: newId(),
+          kind: 'image',
+          name: fileName,
+          mime: 'image/png',
+          dataUrl: image.dataUrl,
+          size: Math.round(image.dataUrl.length * 0.75),
+        });
+        renderPendingAttachments();
+        els.input.focus();
+        toast('Picture attached — describe the change you want');
+      },
+    }),
+  );
+  bar.append(tools);
+  fig.append(bar);
+  return fig;
+}
+
 function buildPartView(part, framed, assistant, canRetry) {
   const root = h('div', { class: `part${framed ? ' framed' : ''}` });
 
@@ -1395,6 +1496,8 @@ function buildPartView(part, framed, assistant, canRetry) {
 
   const reasoningBody = h('div', { class: 'reasoning-body' });
   const reasoning = h('details', { class: 'reasoning hidden' }, h('summary', { text: 'Reasoning' }), reasoningBody);
+  const progress = h('div', { class: 'part-progress hidden' });
+  const images = h('div', { class: 'part-images' });
   const body = h('div', { class: 'md' });
   const error = h('div', { class: 'error hidden' });
   const actions = h('div', { class: 'actions' });
@@ -1424,8 +1527,8 @@ function buildPartView(part, framed, assistant, canRetry) {
     );
   }
 
-  root.append(head, reasoning, body, error, actions);
-  partViews.set(part, { root, status, reasoning, reasoningBody, body, error, part });
+  root.append(head, reasoning, progress, images, body, error, actions);
+  partViews.set(part, { root, status, reasoning, reasoningBody, progress, images, imagesShown: 0, body, error, part });
   updatePartView(part);
   return root;
 }
@@ -1451,6 +1554,21 @@ function updatePartView(part) {
     view.reasoning.classList.add('hidden');
   }
 
+  if (part.statusText && !part.done) {
+    view.progress.textContent = part.statusText;
+    view.progress.classList.remove('hidden');
+  } else {
+    view.progress.classList.add('hidden');
+    view.progress.textContent = '';
+  }
+
+  const pics = Array.isArray(part.images) ? part.images : [];
+  if (pics.length !== view.imagesShown) {
+    view.images.innerHTML = '';
+    for (const image of pics) view.images.append(buildGeneratedImage(part, image));
+    view.imagesShown = pics.length;
+  }
+
   if (part.error) {
     view.error.textContent = part.error;
     view.error.classList.remove('hidden');
@@ -1469,7 +1587,12 @@ function updatePartView(part) {
     else if (part.ms) {
       const seconds = (part.ms / 1000).toFixed(1);
       const words = part.content ? part.content.trim().split(/\s+/).length : 0;
-      view.status.textContent = words > 3 ? `${seconds}s · ${words} words` : `${seconds}s`;
+      const pics = Array.isArray(part.images) ? part.images.length : 0;
+      view.status.textContent = pics
+        ? `${seconds}s · ${pics === 1 ? '1 image' : `${pics} images`}`
+        : words > 3
+          ? `${seconds}s · ${words} words`
+          : `${seconds}s`;
     } else view.status.textContent = '';
   }
 }
@@ -1548,6 +1671,8 @@ function makePart(model) {
     model: model.model,
     content: '',
     reasoning: '',
+    images: [],
+    statusText: '',
     error: null,
     ms: 0,
     done: false,
@@ -1799,6 +1924,25 @@ async function streamPart(conv, part, assistant, signal) {
           schedulePartRender(part);
         } else if (event.type === 'reasoning') {
           part.reasoning += event.text;
+          schedulePartRender(part);
+        } else if (event.type === 'status') {
+          part.statusText = event.text || '';
+          schedulePartRender(part);
+        } else if (event.type === 'image') {
+          if (typeof event.dataUrl === 'string' && /^data:image\//i.test(event.dataUrl)) {
+            if (!Array.isArray(part.images)) part.images = [];
+            part.images.push({
+              dataUrl: event.dataUrl,
+              width: Number.isFinite(event.width) ? event.width : 0,
+              height: Number.isFinite(event.height) ? event.height : 0,
+              model: typeof event.model === 'string' ? event.model : part.model,
+              label: typeof event.label === 'string' ? event.label : '',
+              seed: Number.isFinite(event.seed) ? event.seed : null,
+              edited: !!event.edited,
+              ms: Number.isFinite(event.ms) ? event.ms : 0,
+            });
+          }
+          part.statusText = '';
           schedulePartRender(part);
         } else if (event.type === 'error') {
           const message = event.message || 'Provider returned an error';
@@ -2062,7 +2206,7 @@ function updateModelButton() {
   }
   els.modelBtnLabel.textContent = comparing
     ? `Compare · ${targets.length} models`
-    : `${targets[0].providerName} · ${targets[0].model}`;
+    : `${targets[0].providerName} · ${targets[0].label || targets[0].model}`;
 }
 
 function openModelPanel() {
@@ -2109,7 +2253,14 @@ function buildModelRow(entry, selected, options = {}) {
     'aria-selected': selected.has(entry.key) ? 'true' : 'false',
   });
   row.append(h('span', { class: 'model-check', html: SVG.check }));
-  row.append(h('span', { class: 'model-id', text: entry.model, title: options.showProvider ? `${entry.providerName} · ${entry.model}` : entry.model }));
+  const shownName = entry.label || entry.model;
+  row.append(
+    h('span', {
+      class: 'model-id',
+      text: shownName,
+      title: options.showProvider ? `${entry.providerName} · ${shownName}` : shownName,
+    }),
+  );
 
   if (options.showProvider) {
     row.append(h('span', { class: 'model-tag', text: entry.providerName }));
@@ -2196,7 +2347,10 @@ function renderModelList() {
       else if (provider.id === 'custom') hint = 'Set its Base URL in Settings — or paste its address in the box below';
       else if (!SERVER_SEES_LOCAL)
         hint = `Runs on your computer. On a phone, open AI Hub at your computer's Wi-Fi address (e.g. http://10.0.0.151:5173), or set ${provider.name}'s Base URL in Settings to your computer's address, then Refresh models.`;
-      else if (provider.installed === false) hint = 'Not installed on this Mac';
+      else if (provider.installed === false)
+        hint = provider.image
+          ? 'Not installed on this Mac — run "uv tool install mflux" in Terminal, then Refresh models'
+          : 'Not installed on this Mac';
       else hint = 'Not running — start it, then Refresh models';
       els.modelList.append(h('div', { class: 'group' }, title, h('div', { class: 'group-hint', text: hint })));
       shown += 1;
@@ -2404,8 +2558,12 @@ async function refreshOllamaPanel() {
       renderOllamaModelList();
       const lanUrl = (state.lanUrls || [])[0];
       const phoneNote = lanUrl ? ` On your phone or another device on this Wi-Fi, open ${lanUrl}.` : '';
+      const imageNote =
+        SERVER_SEES_LOCAL && providerById('localimage')?.installed !== false
+          ? ' To draw pictures, pick Local image generator → FLUX.2 Klein 4B in the model picker.'
+          : '';
       els.ollamaStatus.textContent = state.ollamaModels.length
-        ? `Ollama is running — ${state.ollamaModels.length} model${state.ollamaModels.length === 1 ? '' : 's'} installed. They are available in the model picker right away.${phoneNote}`
+        ? `Ollama is running — ${state.ollamaModels.length} model${state.ollamaModels.length === 1 ? '' : 's'} installed. They are available in the model picker right away.${imageNote}${phoneNote}`
         : `Ollama is running but has no models yet. Pull one below — no API key needed.${phoneNote}`;
       return;
     } catch {

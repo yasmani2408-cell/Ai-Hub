@@ -6,7 +6,7 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { closeSync, createReadStream, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -202,6 +202,24 @@ const PROVIDERS = [
     keyUrl: '',
     models: [],
   },
+  {
+    // Pictures on this Mac: FLUX.2 Klein through mflux (Apple Silicon MLX).
+    // Ollama 0.40 can no longer run its image models, so the app drives mflux
+    // directly for text-to-image and photo editing.
+    id: 'localimage',
+    name: 'Local image generator',
+    kind: 'mflux',
+    image: true,
+    baseUrl: '',
+    optionalKey: true,
+    keyUrl: '',
+    models: ['flux2-klein-4b', 'flux3-image-klein', 'z-image-turbo'],
+    labels: {
+      'flux2-klein-4b': 'FLUX.2 Klein 4B · pictures & photo edits',
+      'flux3-image-klein': 'FLUX 3 Image Klein · pictures, text in images, edits',
+      'z-image-turbo': 'Z-Image Turbo · photorealistic pictures',
+    },
+  },
 ];
 
 const MIME = {
@@ -250,7 +268,13 @@ function isLocalAppInstalled(p) {
             path.join(os.homedir(), '.lmstudio'),
             path.join(os.homedir(), '.cache', 'lm-studio'),
           ]
-        : [];
+        : p.id === 'localimage'
+          ? [
+              path.join(os.homedir(), '.local', 'bin', 'mflux-generate-flux2'),
+              '/opt/homebrew/bin/mflux-generate-flux2',
+              '/usr/local/bin/mflux-generate-flux2',
+            ]
+          : [];
   const installed = candidates.some((file) => {
     try {
       return existsSync(file);
@@ -272,10 +296,12 @@ function publicProvider(p) {
     keyUrl: p.keyUrl || '',
     requiresKey: !p.optionalKey,
     local: !!p.optionalKey,
+    image: !!p.image,
     installed: p.optionalKey ? isLocalAppInstalled(p) : true,
     editableBaseUrl: !!p.editableBaseUrl,
     hasEnvKey: !!(p.env && process.env[p.env]),
     models: p.models,
+    labels: p.labels || null,
   };
 }
 
@@ -742,7 +768,291 @@ async function* ollamaCloudStream(provider, body, apiKey, signal) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Local pictures — mflux (FLUX.2 Klein, FLUX 3 Image Klein, Z-Image Turbo)
+// running on Apple MLX. Ollama 0.40's own image models no longer run, so the
+// app drives mflux directly: a prompt makes a picture, attached photos are
+// handed to the model's edit mode (like editing with a chat message).
+// ---------------------------------------------------------------------------
+const MFLUX_MODELS = {
+  'flux2-klein-4b': {
+    bin: 'mflux-generate-flux2',
+    editBin: 'mflux-generate-flux2-edit',
+    steps: 4,
+    quantize: 4,
+    label: 'FLUX.2 Klein 4B',
+  },
+  'flux2-klein-9b': {
+    bin: 'mflux-generate-flux2',
+    editBin: 'mflux-generate-flux2-edit',
+    steps: 4,
+    quantize: 4,
+    label: 'FLUX.2 Klein 9B',
+  },
+  'flux3-image-klein': {
+    bin: 'mflux-generate-flux3',
+    editBin: 'mflux-generate-flux3-edit',
+    steps: 16,
+    quantize: 4,
+    label: 'FLUX 3 Image Klein',
+  },
+  'z-image-turbo': {
+    bin: 'mflux-generate-z-image-turbo',
+    steps: 9,
+    quantize: 4,
+    label: 'Z-Image Turbo',
+  },
+};
+
+function mfluxBinary(name) {
+  const candidates = [
+    path.join(os.homedir(), '.local', 'bin', name),
+    `/opt/homebrew/bin/${name}`,
+    `/usr/local/bin/${name}`,
+  ];
+  return (
+    candidates.find((file) => {
+      try {
+        return existsSync(file);
+      } catch {
+        return false;
+      }
+    }) || ''
+  );
+}
+
+// 1024x1024 is the models' sweet spot; a prompt that asks for a size or a wide /
+// tall picture gets that shape instead of being cropped.
+function pickImageSize(prompt) {
+  const clamp = (n) => Math.min(1536, Math.max(512, Math.round(n / 16) * 16));
+  const explicit = /\b(\d{3,4})\s*[x×]\s*(\d{3,4})\b/i.exec(prompt);
+  if (explicit) return { width: clamp(Number(explicit[1])), height: clamp(Number(explicit[2])) };
+  if (/\b(wide|landscape|panoram\w*|16:9)\b/i.test(prompt)) return { width: 1280, height: 768 };
+  if (/\b(tall|vertical|9:16)\b/i.test(prompt)) return { width: 768, height: 1280 };
+  return { width: 1024, height: 1024 };
+}
+
+function pngDimensions(buf) {
+  if (buf.length >= 24 && buf.toString('ascii', 1, 4) === 'PNG') {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  return { width: 0, height: 0 };
+}
+
+function explainMfluxFailure(stderr) {
+  const text = String(stderr || '');
+  if (/No Metal device available/i.test(text)) {
+    return 'The local image generator needs this Mac\'s GPU, which isn\'t available in this session. Start AI Hub from the desktop app or with "npm start" in Terminal, then try again.';
+  }
+  if (/No module named|ModuleNotFoundError/i.test(text)) {
+    return 'The local image generator is missing a piece. Run "uv tool install --upgrade mflux" in Terminal, then try again.';
+  }
+  if (/out of memory|Insufficient Memory|InsufficientMemory/i.test(text)) {
+    return 'Not enough memory for that size on this Mac. Try a smaller size (like 768x768) or quit other heavy apps, then try again.';
+  }
+  const lines = text
+    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
+    .split(/\r?\n|\r/)
+    .map((l) => l.trim())
+    .filter((l) => l && !/^\d{1,3}%\|/.test(l) && !/\|.*it\/s\]/.test(l) && !/^Fetching \d+ files/.test(l));
+  const last =
+    lines.filter((l) => /error|failed|not found|exception|traceback|killed/i.test(l)).pop() ||
+    lines[lines.length - 1] ||
+    '';
+  return last ? `The image generator stopped: ${last.slice(0, 300)}` : 'The image generator stopped before making the picture. Try again.';
+}
+
+async function* mfluxImageStream(provider, body, signal) {
+  const model = String(body.model || 'flux2-klein-4b');
+  const cfg = MFLUX_MODELS[model];
+  if (!cfg) {
+    throw new HttpError(`The local image generator doesn't know the model "${model}". Pick one from the list in the model picker.`, 400);
+  }
+
+  const messages = normalizeMessages(body.messages, body.system);
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+  const prompt = (lastUser?.content || '').trim();
+  const refs = lastUser?.images || [];
+  if (!prompt) throw new HttpError('Tell the image generator what to draw — for example "a red fox in fresh snow, golden hour".', 400);
+
+  let useEdit = refs.length > 0 && !!cfg.editBin;
+  let binName = useEdit ? cfg.editBin : cfg.bin;
+  let bin = mfluxBinary(binName);
+  if (useEdit && !bin) {
+    useEdit = false;
+    binName = cfg.bin;
+    bin = mfluxBinary(binName);
+  }
+  if (!bin) {
+    throw new HttpError(
+      'The local image generator (mflux) is not installed on this Mac. Run "uv tool install mflux" in Terminal, then Refresh models.',
+      400,
+    );
+  }
+
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'aihub-image-'));
+  const seed = Math.floor(Math.random() * 2147483647);
+  const started = Date.now();
+  const outPath = path.join(tmpDir, 'image.png');
+  let child = null;
+
+  try {
+    const args = [
+      '--model',
+      model,
+      '--quantize',
+      String(cfg.quantize),
+      '--low-ram',
+      '--prompt',
+      prompt,
+      '--steps',
+      String(cfg.steps),
+      '--seed',
+      String(seed),
+    ];
+
+    let width = 0;
+    let height = 0;
+    const refPaths = [];
+    for (let i = 0; i < refs.length && i < 8; i++) {
+      const parsed = parseDataUrl(refs[i]);
+      if (!parsed) continue;
+      const ext = /jpe?g/i.test(parsed.mime) ? 'jpg' : /webp/i.test(parsed.mime) ? 'webp' : 'png';
+      const refPath = path.join(tmpDir, `reference-${i + 1}.${ext}`);
+      await writeFile(refPath, Buffer.from(parsed.data, 'base64'));
+      refPaths.push(refPath);
+    }
+    if (useEdit && refPaths.length) {
+      args.push('--image-paths', ...refPaths);
+      // No --width/--height for edits: the model keeps the photo's shape.
+    } else {
+      const size = pickImageSize(prompt);
+      width = size.width;
+      height = size.height;
+      args.push('--width', String(width), '--height', String(height));
+    }
+    args.push('--output', outPath);
+
+    child = spawn(bin, args, {
+      cwd: tmpDir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PYTHONUNBUFFERED: '1' },
+    });
+
+    const queue = [];
+    let notify = null;
+    const wake = () => {
+      if (notify) {
+        const n = notify;
+        notify = null;
+        n();
+      }
+    };
+    let stderr = '';
+    let exit = null;
+    let aborted = false;
+    let lastPct = -1;
+
+    const handleChunk = (text, isErr) => {
+      if (isErr) stderr = (stderr + text).slice(-8000);
+      const pcts = [...text.matchAll(/(\d{1,3})%/g)].map((m) => Number(m[1]));
+      if (!pcts.length) return;
+      const pct = Math.max(...pcts);
+      if (pct <= 100 && pct > lastPct) {
+        lastPct = pct;
+        queue.push({ type: 'status', text: `Creating the image… ${pct}%` });
+        wake();
+      }
+    };
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => handleChunk(d, false));
+    child.stderr.on('data', (d) => handleChunk(d, true));
+    child.on('error', (err) => {
+      exit = { err };
+      wake();
+    });
+    child.on('close', (code, sig) => {
+      exit = { code, sig };
+      wake();
+    });
+    const onAbort = () => {
+      aborted = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        /* already gone */
+      }
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    yield {
+      type: 'status',
+      text: useEdit
+        ? `Editing your photo with ${cfg.label}… this can take a couple of minutes on this Mac.`
+        : `Drawing with ${cfg.label}… this can take a couple of minutes on this Mac.`,
+    };
+
+    while (!exit) {
+      while (queue.length) yield queue.shift();
+      if (exit) break;
+      await new Promise((resolve) => {
+        notify = resolve;
+        setTimeout(resolve, 600);
+      });
+    }
+    while (queue.length) yield queue.shift();
+    if (signal) signal.removeEventListener('abort', onAbort);
+    if (aborted) return;
+    if (exit.err) {
+      if (exit.err.code === 'ENOENT') {
+        yield {
+          type: 'error',
+          message: 'The local image generator (mflux) is not installed on this Mac. Run "uv tool install mflux" in Terminal, then try again.',
+        };
+        return;
+      }
+      yield { type: 'error', message: `The image generator could not start: ${exit.err.message || exit.err}` };
+      return;
+    }
+    if (exit.code !== 0) {
+      yield { type: 'error', message: explainMfluxFailure(stderr) };
+      return;
+    }
+
+    let data;
+    try {
+      data = await readFile(outPath);
+    } catch {
+      yield { type: 'error', message: 'The image generator finished without writing a picture. Try again.' };
+      return;
+    }
+    const dims = pngDimensions(data);
+    yield {
+      type: 'image',
+      dataUrl: `data:image/png;base64,${data.toString('base64')}`,
+      width: width || dims.width,
+      height: height || dims.height,
+      model,
+      label: cfg.label,
+      seed,
+      edited: useEdit,
+      ms: Date.now() - started,
+    };
+  } finally {
+    if (child && !child.killed) {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        /* already gone */
+      }
+    }
+    await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 function streamChat(provider, body, apiKey, signal) {
+  if (provider.kind === 'mflux') return mfluxImageStream(provider, body, signal);
   if (provider.kind === 'anthropic') return anthropicStream(provider, body, apiKey, signal);
   if (provider.kind === 'google') return googleStream(provider, body, apiKey, signal);
   if (provider.kind === 'ollamacloud') return ollamaCloudStream(provider, body, apiKey, signal);
@@ -753,6 +1063,12 @@ function streamChat(provider, body, apiKey, signal) {
 // Live model lists
 // ---------------------------------------------------------------------------
 async function fetchModels(provider, apiKey, baseOverride, timeoutMs = 20000) {
+  if (provider.kind === 'mflux') {
+    if (!isLocalAppInstalled(provider)) {
+      throw new HttpError('Not installed on this Mac. Run "uv tool install mflux" in Terminal.', 400);
+    }
+    return [...(provider.models || [])];
+  }
   const base = resolveBase(provider, baseOverride);
   const headers = { accept: 'application/json' };
   let url = `${base}/models`;
@@ -781,7 +1097,7 @@ async function fetchModels(provider, apiKey, baseOverride, timeoutMs = 20000) {
 
   ids = ids
     .filter((id) => typeof id === 'string')
-    .filter((id) => !/embed|whisper|tts|dall-?e|moderation|transcribe|audio|realtime|rerank|guard|similarity|search-|ocr|imagen|veo/i.test(id))
+    .filter((id) => !/embed|whisper|tts|dall-?e|moderation|transcribe|audio|realtime|rerank|guard|similarity|search-|ocr|imagen|veo|flux|z-image|sdxl|diffusion/i.test(id))
     .sort((a, b) => a.localeCompare(b));
 
   return [...new Set(ids)].slice(0, 400);
@@ -878,6 +1194,15 @@ async function handleLocalStatus(req, res) {
     entries.map(async (entry) => {
       const provider = providerById(entry?.id);
       if (!provider) return;
+      if (provider.kind === 'mflux') {
+        try {
+          const models = await fetchModels(provider, '', '');
+          status[provider.id] = { reachable: true, models };
+        } catch (err) {
+          status[provider.id] = { reachable: false, models: [], error: describeProviderError(provider, err, '') };
+        }
+        return;
+      }
       let base = '';
       try {
         base = resolveBase(provider, entry.baseUrl);
