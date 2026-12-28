@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>AI Hub — every model, one chat</title>
+    <link rel="stylesheet" href="./styles.css" />
+      <link rel="icon" type="image/png" href="favicon.png">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+</head>
+  <body>
+    <div class="app" id="app">
+      <aside class="sidebar" id="sidebar" aria-label="Conversations">
+        <div class="sidebar-head">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" width="22" height="22">
+                <defs>
+                  <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0" stop-color="#7c6cf6" />
+                    <stop offset="1" stop-color="#22d3ee" />
+                  </linearGradient>
+                </defs>
+                <rect width="32" height="32" rx="9" fill="url(#brandGrad)" />
+                <path d="M16 6l2.6 6.4L25 15l-6.4 2.6L16 24l-2.6-6.4L7 15l6.4-2.6z" fill="#fff" />
+              </svg>
+            </span>
+            <span class="brand-name">AI Hub</span>
+          </div>
+          <button class="btn-new" id="newChatBtn" type="button" title="New chat (⌘K)">
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+            New chat
+          </button>
+        </div>
+        <div class="sidebar-search">
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2" />
+            <path d="m16 16 4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
+          <input type="search" id="convSearch" placeholder="Search chats…" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="sidebar-label">Chats</div>
+        <nav class="conversations" id="conversationList"></nav>
+        <div class="sidebar-foot">
+          <button class="btn-ghost" id="promptsBtn" type="button">
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <path d="M5 5.5h14M5 10.5h14M5 15.5h9M16 15.5l3 3m0 0-3 3m3-3h-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            Prompts
+          </button>
+          <button class="btn-ghost" id="settingsBtn" type="button">
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <path
+                d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm7.4-2.2.1-1.3-.1-1.3 1.7-1.3-1.7-3-2 .8a6.6 6.6 0 0 0-2.2-1.3L14.8 4h-3.6l-.4 2.2a6.6 6.6 0 0 0-2.2 1.3l-2-.8-1.8 3 1.7 1.3a7.5 7.5 0 0 0 0 2.6l-1.7 1.3 1.8 3 2-.8c.7.6 1.4 1 2.2 1.3l.4 2.2h3.6l.4-2.2c.8-.3 1.5-.7 2.2-1.3l2 .8 1.7-3-1.7-1.3Z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              />
+            </svg>
+            Settings
+          </button>
+        </div>
+      </aside>
+
+      <div class="scrim" id="scrim"></div>
+
+      <main class="main">
+        <header class="topbar">
+          <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="Toggle sidebar">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </button>
+
+          <button class="model-btn" id="modelBtn" type="button" aria-haspopup="dialog" aria-expanded="false">
+            <span class="model-dot" id="modelDot"></span>
+            <span class="model-btn-label" id="modelBtnLabel">Choose a model</span>
+            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+
+          <div class="spacer"></div>
+
+          <button class="btn-soft" id="systemBtn" type="button" title="System prompt for this chat">System prompt</button>
+          <button class="icon-btn" id="chatMenuBtn" type="button" aria-label="Chat options" aria-haspopup="menu" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <circle cx="5" cy="12" r="1.8" fill="currentColor" />
+              <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+              <circle cx="19" cy="12" r="1.8" fill="currentColor" />
+            </svg>
+          </button>
+          <div class="menu hidden" id="chatMenu" role="menu">
+            <button class="menu-item" type="button" role="menuitem" data-action="system">System prompt</button>
+            <button class="menu-item" type="button" role="menuitem" data-action="pin">Pin chat</button>
+            <button class="menu-item" type="button" role="menuitem" data-action="rename">Rename chat</button>
+            <button class="menu-item" type="button" role="menuitem" data-action="exportMd">Export chat as Markdown</button>
+            <button class="menu-item" type="button" role="menuitem" data-action="delete">Delete chat</button>
+            <div class="menu-sep"></div>
+            <button class="menu-item" type="button" role="menuitem" data-action="exportJson">Export all chats (.json)</button>
+            <button class="menu-item" type="button" role="menuitem" data-action="importJson">Import backup (.json)</button>
+          </div>
+        </header>
+
+        <div class="model-panel hidden" id="modelPanel" role="dialog" aria-label="Models">
+          <div class="panel-search">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2" />
+              <path d="m16 16 4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+            <input type="search" id="modelSearch" placeholder="Search models and providers…" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="panel-tools">
+            <label class="compare-toggle" title="Send one prompt to several models and compare answers side by side">
+              <input type="checkbox" id="compareToggle" />
+              <span>Compare models</span>
+            </label>
+            <button class="link-btn" id="refreshModelsBtn" type="button">Refresh models</button>
+          </div>
+          <div class="panel-list" id="modelList"></div>
+          <div class="panel-add">
+            <select id="customProvider" aria-label="Provider for custom model"></select>
+            <input type="text" id="customModelId" placeholder="Add a model id — or paste a server URL" autocomplete="off" spellcheck="false" />
+            <button class="btn-soft" id="addModelBtn" type="button">Add</button>
+          </div>
+          <div class="panel-foot">
+            <span class="panel-hint" id="modelPanelHint"></span>
+            <button class="btn-primary sm" id="modelDoneBtn" type="button">Done</button>
+          </div>
+        </div>
+
+        <section class="messages" id="messages" aria-live="polite"></section>
+
+        <section class="empty" id="empty">
+          <div class="empty-inner">
+            <div class="empty-mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" width="40" height="40">
+                <defs>
+                  <linearGradient id="emptyGrad" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0" stop-color="#7c6cf6" />
+                    <stop offset="1" stop-color="#22d3ee" />
+                  </linearGradient>
+                </defs>
+                <rect width="32" height="32" rx="9" fill="url(#emptyGrad)" />
+                <path d="M16 6l2.6 6.4L25 15l-6.4 2.6L16 24l-2.6-6.4L7 15l6.4-2.6z" fill="#fff" />
+              </svg>
+            </div>
+            <h1>Every model, one chat.</h1>
+            <p id="emptySub">Ask anything. Switch between Claude, GPT, Gemini, DeepSeek, Grok, local models and more — without leaving this window.</p>
+            <div class="suggestions" id="suggestions"></div>
+            <button class="btn-soft" id="emptySetupBtn" type="button">Set up API keys</button>
+          </div>
+        </section>
+
+        <button class="jump-btn hidden" id="jumpBtn" type="button" aria-label="Scroll to latest message" title="Scroll to latest">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path d="M12 5v14M5 12l7 7 7-7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+
+        <footer class="composer-wrap">
+          <form class="composer" id="composer">
+            <div class="composer-attachments hidden" id="composerAttachments"></div>
+            <div class="attachment-hint hidden" id="attachHint"></div>
+            <div class="composer-row">
+              <div class="attach-wrap">
+                <button class="attach-btn" id="attachBtn" type="button" aria-label="Add a photo, files or take a photo" title="Add a photo, files or take a photo" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                    <path
+                      d="M20 11.5 12.6 19a4.5 4.5 0 0 1-6.4-6.4l7.2-7.2a3 3 0 0 1 4.3 4.3l-7.1 7.1a1.5 1.5 0 0 1-2.1-2.1l6.1-6.1"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                </button>
+                <div class="attach-menu hidden" id="attachMenu" role="menu">
+                  <button class="menu-item" id="takePhotoBtn" type="button" role="menuitem">
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                      <path d="M4 8.5h3l1.5-2h7L17 8.5h3v10H4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                      <circle cx="12" cy="13.2" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7" />
+                    </svg>
+                    Take a photo
+                  </button>
+                  <button class="menu-item" id="libraryPhotoBtn" type="button" role="menuitem">
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                      <rect x="3.5" y="5" width="17" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7" />
+                      <circle cx="9" cy="10" r="1.6" fill="currentColor" />
+                      <path d="m5 17 4.5-4.5 3 3L16 12l4 4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                    </svg>
+                    Photo library
+                  </button>
+                  <button class="menu-item" id="chooseFilesBtn" type="button" role="menuitem">
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                      <path d="M7 3h7l4 4v14H7z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                      <path d="M14 3v4h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                    </svg>
+                    Files…
+                  </button>
+                </div>
+              </div>
+              <button class="attach-btn" id="linkBtn" type="button" aria-label="Add a web page" title="Add a web page as context">
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                  <path
+                    d="M10.5 13.5a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2M13.5 10.5a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+              <button class="attach-btn hidden" id="micBtn" type="button" aria-label="Dictate" title="Dictate (voice to text)">
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                  <rect x="9" y="3.5" width="6" height="10" rx="3" fill="none" stroke="currentColor" stroke-width="1.7" />
+                  <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                </svg>
+              </button>
+              <textarea id="input" rows="1" placeholder="Message AI Hub…" autocomplete="off" spellcheck="true"></textarea>
+              <button class="send-btn" id="sendBtn" type="submit" aria-label="Send">
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                  <path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+            </div>
+          </form>
+          <input
+            type="file"
+            id="fileInput"
+            class="hidden"
+            multiple
+            accept="image/*,text/*,.md,.json,.csv,.log,.yaml,.yml,.js,.ts,.tsx,.jsx,.py,.rb,.go,.rs,.java,.c,.cpp,.h,.html,.css,.sh,.sql,.toml,.ini,.xml"
+          />
+          <input type="file" id="photoInput" class="hidden" multiple accept="image/*" />
+          <div class="composer-note">Enter to send · Shift+Enter for a new line · ⌘K new chat · Drop or paste files to attach</div>
+        </footer>
+      </main>
+    </div>
+
+    <div class="modal hidden" id="settingsModal" role="dialog" aria-modal="true" aria-label="Settings">
+      <div class="modal-card">
+        <header class="modal-head">
+          <h2>Settings</h2>
+          <button class="icon-btn" id="settingsCloseBtn" type="button" aria-label="Close settings">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="modal-body">
+          <section class="settings-section" id="downloadSection">
+            <h3>Desktop app</h3>
+            <p class="settings-note" id="downloadNote">
+              Get AI Hub as an app for your computer — download the installer, drag it to Applications, and it runs on its own.
+            </p>
+            <div class="download-list" id="downloadList"></div>
+            <div class="download-foot">
+              <a class="link-btn" href="/download" target="_blank" rel="noopener">Open the download page ↗</a>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3>API keys</h3>
+            <p class="settings-note">
+              Keys are stored only in this browser (localStorage) and sent only to the provider they belong to. You can also put
+              them in a <code>.env</code> file next to the server — see <code>.env.example</code>.
+            </p>
+            <div id="keyList" class="key-list"></div>
+          </section>
+
+          <section class="settings-section">
+            <h3>Local models <span class="h-note">Ollama</span></h3>
+            <p class="settings-note" id="ollamaStatus">Checking Ollama…</p>
+            <div class="ollama-list" id="ollamaModels"></div>
+            <div class="ollama-pull">
+              <input type="text" id="ollamaPullInput" placeholder="Model to download, e.g. qwen3:4b" autocomplete="off" spellcheck="false" />
+              <button class="btn-soft" id="ollamaPullBtn" type="button">Pull model</button>
+            </div>
+            <div class="ollama-suggestions" id="ollamaSuggestions"></div>
+            <div class="ollama-progress hidden" id="ollamaProgress">
+              <div class="ollama-progress-bar"><i id="ollamaProgressFill"></i></div>
+              <div class="ollama-progress-row">
+                <span id="ollamaProgressText"></span>
+                <button class="link-btn" id="ollamaCancelBtn" type="button">Cancel</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3>Generation defaults</h3>
+            <div class="field-grid">
+              <label class="field">
+                <span>Temperature</span>
+                <input type="number" id="temperatureInput" min="0" max="2" step="0.1" placeholder="provider default" />
+              </label>
+              <label class="field">
+                <span>Max output tokens</span>
+                <input type="number" id="maxTokensInput" min="1" step="1" placeholder="provider default" />
+              </label>
+            </div>
+            <label class="field">
+              <span>Default system prompt</span>
+              <textarea id="defaultSystemInput" rows="2" placeholder="Optional instructions applied to every new chat"></textarea>
+            </label>
+          </section>
+
+          <section class="settings-section">
+            <h3>Appearance</h3>
+            <div class="segmented" id="themeSegmented" role="group" aria-label="Theme">
+              <button type="button" data-theme="system">System</button>
+              <button type="button" data-theme="light">Light</button>
+              <button type="button" data-theme="dark">Dark</button>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3>Backup</h3>
+            <p class="settings-note">
+              Chats live in this browser. Export a backup to keep a copy or move them to another browser. API keys are not
+              included in the backup.
+            </p>
+            <div class="backup-row">
+              <button class="btn-soft" id="exportAllBtn" type="button">Export all chats</button>
+              <button class="btn-soft" id="importAllBtn" type="button">Import backup</button>
+            </div>
+          </section>
+        </div>
+        <footer class="modal-foot">
+          <span class="settings-note">Changes save automatically.</span>
+          <button class="btn-primary" id="settingsDoneBtn" type="button">Done</button>
+        </footer>
+      </div>
+    </div>
+
+    <div class="modal hidden" id="systemModal" role="dialog" aria-modal="true" aria-label="System prompt">
+      <div class="modal-card narrow">
+        <header class="modal-head">
+          <h2>System prompt</h2>
+          <button class="icon-btn" id="systemCloseBtn" type="button" aria-label="Close">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="modal-body">
+          <label class="field">
+            <span>Instructions for this chat</span>
+            <textarea id="chatSystemInput" rows="5" placeholder="You are a helpful assistant…"></textarea>
+          </label>
+        </div>
+        <footer class="modal-foot">
+          <span class="settings-note">Applies to this conversation only.</span>
+          <button class="btn-primary" id="systemDoneBtn" type="button">Done</button>
+        </footer>
+      </div>
+    </div>
+
+    <div class="modal hidden" id="promptsModal" role="dialog" aria-modal="true" aria-label="Saved prompts">
+      <div class="modal-card narrow">
+        <header class="modal-head">
+          <h2>Saved prompts</h2>
+          <button class="icon-btn" id="promptsCloseBtn" type="button" aria-label="Close">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="modal-body">
+          <div class="prompt-form">
+            <input type="text" id="promptTitleInput" placeholder="Name (e.g. Summarize an article)" autocomplete="off" maxlength="60" />
+            <textarea id="promptTextInput" rows="3" placeholder="The prompt text — insert it into any chat whenever you need it."></textarea>
+            <div class="prompt-form-row">
+              <span class="settings-note">Saved prompts stay in this browser and are included in backups.</span>
+              <button class="btn-primary sm" id="promptSaveBtn" type="button">Save prompt</button>
+            </div>
+          </div>
+          <div class="prompt-list" id="promptList"></div>
+        </div>
+        <footer class="modal-foot">
+          <span class="settings-note">Click Use to put a prompt in the message box.</span>
+          <button class="btn-primary" id="promptsDoneBtn" type="button">Done</button>
+        </footer>
+      </div>
+    </div>
+
+    <div class="modal hidden" id="linkModal" role="dialog" aria-modal="true" aria-label="Add a web page">
+      <div class="modal-card narrow">
+        <header class="modal-head">
+          <h2>Add a web page</h2>
+          <button class="icon-btn" id="linkCloseBtn" type="button" aria-label="Close">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="modal-body">
+          <label class="field">
+            <span>Page address</span>
+            <input type="url" id="linkUrlInput" placeholder="https://example.com/article" autocomplete="off" spellcheck="false" />
+          </label>
+          <p class="settings-note">
+            AI Hub fetches the page, keeps its readable text and attaches it to your message — then any model can summarize,
+            translate or answer questions about it.
+          </p>
+          <p class="settings-note link-status hidden" id="linkStatus"></p>
+        </div>
+        <footer class="modal-foot">
+          <span class="settings-note">Up to about 60,000 characters per page.</span>
+          <button class="btn-primary" id="linkAddBtn" type="button">Fetch page</button>
+        </footer>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" role="status"></div>
+
+    <div class="modal hidden" id="cameraModal" role="dialog" aria-modal="true" aria-label="Take a photo">
+      <div class="modal-card narrow">
+        <header class="modal-head">
+          <h2>Take a photo</h2>
+          <button class="icon-btn" id="cameraCloseBtn" type="button" aria-label="Close camera">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="modal-body camera-body">
+          <div class="camera-stage" id="cameraStage">
+            <video id="cameraVideo" playsinline autoplay muted></video>
+            <img id="cameraShot" class="hidden" alt="Captured photo" />
+            <p class="camera-message" id="cameraMessage">Starting the camera…</p>
+          </div>
+        </div>
+        <footer class="modal-foot camera-foot">
+          <button class="btn-soft" id="cameraSwitchBtn" type="button" hidden>Switch camera</button>
+          <span class="spacer"></span>
+          <button class="btn-soft" id="cameraLibraryBtn" type="button">From library</button>
+          <button class="btn-soft" id="cameraCancelBtn" type="button">Cancel</button>
+          <button class="btn-primary" id="cameraShutterBtn" type="button">Take photo</button>
+          <button class="btn-primary hidden" id="cameraUseBtn" type="button">Use photo</button>
+        </footer>
+      </div>
+    </div>
+
+    <div class="lightbox hidden" id="lightbox">
+      <img id="lightboxImg" alt="Attached image" />
+    </div>
+    <input type="file" id="importInput" class="hidden" accept="application/json,.json" />
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
